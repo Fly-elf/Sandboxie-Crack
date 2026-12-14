@@ -534,6 +534,9 @@ CSettingsWindow::CSettingsWindow(QWidget* parent)
 
 	connect(ui.chkUseW11Style, SIGNAL(stateChanged(int)), this, SLOT(OnOptChanged()));
 	connect(ui.chkRandomGuidName, SIGNAL(stateChanged(int)), this, SLOT(OnOptChanged()));
+	connect(ui.chkMcpEnabled, SIGNAL(stateChanged(int)), this, SLOT(OnOptChanged()));
+	connect(ui.chkMcpPairing, SIGNAL(stateChanged(int)), this, SLOT(OnOptChanged()));
+	connect(ui.cmbMcpConsent, SIGNAL(currentIndexChanged(int)), this, SLOT(OnOptChanged()));
 	QOperatingSystemVersion current = QOperatingSystemVersion::current();
 	ui.chkUseW11Style->setEnabled(current.majorVersion() == 10 && current.microVersion() >= 22000); // Windows 10 22000+ (Windows 11)
 	//
@@ -614,6 +617,7 @@ CSettingsWindow::CSettingsWindow(QWidget* parent)
 	connect(ui.chkColorIcons, SIGNAL(stateChanged(int)), this, SLOT(OnChangeGUI()));
 	connect(ui.chkOverlayIcons, SIGNAL(stateChanged(int)), this, SLOT(OnChangeGUI()));
 	connect(ui.chkHideCore, SIGNAL(stateChanged(int)), this, SLOT(OnOptChanged()));
+	connect(ui.chkPauseRefreshOnInteraction, SIGNAL(stateChanged(int)), this, SLOT(OnOptChanged()));
 	connect(ui.chkHighlightPendingChanges, SIGNAL(stateChanged(int)), this, SLOT(OnOptChanged()));
 	connect(ui.cmbGrouping, SIGNAL(currentIndexChanged(int)), this, SLOT(OnOptChanged()));
 	connect(ui.cmbLaunchMonitor, SIGNAL(currentIndexChanged(int)), this, SLOT(OnOptChanged()));
@@ -1433,6 +1437,7 @@ void CSettingsWindow::LoadSettings()
 	ui.chkColorIcons->setChecked(theConf->GetBool("Options/ColorBoxIcons", false));
 	ui.chkOverlayIcons->setChecked(theConf->GetBool("Options/UseOverlayIcons", true));
 	ui.chkHideCore->setChecked(theConf->GetBool("Options/HideSbieProcesses", false));
+	ui.chkPauseRefreshOnInteraction->setChecked(theConf->GetBool("Options/PauseRefreshOnInteraction", true));
 	ui.chkHighlightPendingChanges->setCheckState(CSettingsWindow__Int2Chk(theConf->GetInt("Options/HighlightPendingChanges", 2)));
 	m_PendingChanges.SetEnabled(CSettingsWindow__IsPendingHighlightEnabled(ui.chkHighlightPendingChanges->checkState()), m_pTree);
 	ui.cmbGrouping->setCurrentIndex(theConf->GetInt("Options/BoxGroupHandling", 0));
@@ -1600,7 +1605,8 @@ void CSettingsWindow::LoadSettings()
 		QString KeyRootPath_Default  = "\\REGISTRY\\USER\\Sandbox_%USER%_%SANDBOX%";
 		QString IpcRootPath_Default  = "\\Sandbox\\%USER%\\%SANDBOX%\\Session_%SESSION%";
 
-		ui.fileRoot->setCurrentText(theAPI->GetGlobalSettings()->GetText("FileRootPath", FileRootPath_Default));
+		m_OriginalFileRootPath = theAPI->GetGlobalSettings()->GetText("FileRootPath", FileRootPath_Default);
+		ui.fileRoot->setCurrentText(m_OriginalFileRootPath);
 		ui.chkLockBox->setChecked(theAPI->GetGlobalSettings()->GetBool("LockBoxToUser", false)); 
 		//ui.chkSeparateUserFolders->setChecked(theAPI->GetGlobalSettings()->GetBool("SeparateUserFolders", true));
 		ui.regRoot->setCurrentText(theAPI->GetGlobalSettings()->GetText("KeyRootPath", KeyRootPath_Default));
@@ -1798,21 +1804,18 @@ void CSettingsWindow::LoadSettings()
 
 	//ui.chkUpdateTemplates->setEnabled(g_CertInfo.active && !g_CertInfo.expired);
 	ui.chkUpdateIssues->setEnabled(g_CertInfo.active && !g_CertInfo.expired);
-	m_PendingChanges.CaptureItemBaselines(m_pTree);
-	m_PendingChanges.CaptureCheckboxBaselines();
-	m_PendingChanges.CaptureRadioButtonBaselines();
-	m_PendingChanges.CaptureValueBaselines();
-
-
 
 	// The AI agent tab. Three settings, and each one removes a different
 	// thing: the feature, the authentication, or the questions.
+	m_HoldChange = true;
 	ui.chkMcpEnabled->setChecked(theConf->GetBool("Options/McpEnabled", true));
 	ui.chkMcpPairing->setChecked(theConf->GetBool("Options/McpRequirePairing", true));
-	for (int i = CMcpConsent::eReadOnly; i <= CMcpConsent::eAskNever; i++) {
-		ui.cmbMcpConsent->addItem(CMcpConsent::ModeName((CMcpConsent::EMode)i), i);
-		ui.cmbMcpConsent->setItemData(ui.cmbMcpConsent->count() - 1,
-			CMcpConsent::ModeDescription((CMcpConsent::EMode)i), Qt::ToolTipRole);
+	if (ui.cmbMcpConsent->count() == 0) {
+		for (int i = CMcpConsent::eReadOnly; i <= CMcpConsent::eAskNever; i++) {
+			ui.cmbMcpConsent->addItem(CMcpConsent::ModeName((CMcpConsent::EMode)i), i);
+			ui.cmbMcpConsent->setItemData(ui.cmbMcpConsent->count() - 1,
+				CMcpConsent::ModeDescription((CMcpConsent::EMode)i), Qt::ToolTipRole);
+		}
 	}
 	ui.cmbMcpConsent->setCurrentIndex(ui.cmbMcpConsent->findData(
 		theConf->GetInt("Options/McpConsentMode", CMcpConsent::eAskAlways)));
@@ -1836,6 +1839,12 @@ void CSettingsWindow::LoadSettings()
 			Notes.append(tr("AiAgentRequireConfirmation=y in Sandboxie.ini keeps the confirmations on."));
 		ui.lblMcpNote->setText(Notes.join(" "));
 	}
+	m_HoldChange = false;
+
+	m_PendingChanges.CaptureItemBaselines(m_pTree);
+	m_PendingChanges.CaptureCheckboxBaselines();
+	m_PendingChanges.CaptureRadioButtonBaselines();
+	m_PendingChanges.CaptureValueBaselines();
 
 }
 
@@ -2060,6 +2069,7 @@ void CSettingsWindow::SaveSettings()
 	theConf->SetValue("Options/ColorBoxIcons", ui.chkColorIcons->isChecked());
 	theConf->SetValue("Options/UseOverlayIcons", ui.chkOverlayIcons->isChecked());
 	theConf->SetValue("Options/HideSbieProcesses", ui.chkHideCore->isChecked());
+	theConf->SetValue("Options/PauseRefreshOnInteraction", ui.chkPauseRefreshOnInteraction->isChecked());
 	theConf->SetValue("Options/HighlightPendingChanges", CSettingsWindow__Chk2Int(ui.chkHighlightPendingChanges->checkState()));
 	theConf->SetValue("Options/BoxGroupHandling", ui.cmbGrouping->currentIndex());
 
@@ -2454,8 +2464,33 @@ void CSettingsWindow::SaveSettings()
 }
 
 
+bool CSettingsWindow::ConfirmFileRootPathChange(QWidget* Parent, bool MultipleBoxes)
+{
+	QString Scope = MultipleBoxes
+		? tr("This change may affect multiple existing sandboxes.")
+		: tr("This change affects an existing sandbox.");
+	QString Message = Scope + "\n\n" + tr(
+		"Changing FileRootPath changes where Sandboxie looks for sandbox data. It does not move existing content automatically.\n\n"
+		"To keep using existing sandbox content at the new location, move the complete sandbox directory there before applying this change.\n\n"
+		"Continue changing FileRootPath?");
+	return QMessageBox::warning(Parent, "Sandboxie-Plus", Message,
+		QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes;
+}
+
+static QString NormalizeFileRootSetting(QString Value)
+{
+	Value = Value.trimmed();
+	Value.replace('/', '\\');
+	return Value.toCaseFolded();
+}
+
 bool CSettingsWindow::apply()
 {
+	if (m_GeneralChanged &&
+		NormalizeFileRootSetting(ui.fileRoot->currentText()) != NormalizeFileRootSetting(m_OriginalFileRootPath) &&
+		!ConfirmFileRootPathChange(this, true))
+		return false;
+
 	if (!ui.btnEditIni->isEnabled()) {
 		if (!SaveIniSection())
 			return false;
